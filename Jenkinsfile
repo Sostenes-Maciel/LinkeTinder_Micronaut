@@ -71,9 +71,11 @@ pipeline {
 
                                 // 2. Executar o container com o comando de testes unitarios
                                 sh """
-                                    docker run --rm --name ${containerName} \
-                                      -v "\${WORKSPACE}/${ms}/build:/app/build" \
-                                      ${imageName} ./gradlew test --rerun-tasks --no-daemon
+                                    docker run --rm --name jenkins-test-${msDir}-${BUILD_NUMBER} \
+                                      -v /var/run/docker.sock:/var/run/docker.sock \
+                                      --volumes-from linketinder-jenkins \
+                                      linketinder-${msDir}-test \
+                                      sh -c './gradlew test --rerun-tasks --no-daemon; STATUS=\$?; cp -r /app/build/* "${WORKSPACE}/${msDir}/build/" 2>/dev/null || true; exit \$STATUS'
                                 """
                             }
 
