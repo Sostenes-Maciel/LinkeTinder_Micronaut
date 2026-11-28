@@ -1,13 +1,19 @@
-# Imagem base para execucao automatizada de testes unitarios dos microsservicos
 FROM gradle:8.5-jdk21
-
 ARG MS_DIR
 WORKDIR /app
 
-COPY ${MS_DIR}/gradlew ${MS_DIR}/build.gradle* ${MS_DIR}/settings.gradle* ./
-COPY ${MS_DIR}/gradle ./gradle
-RUN chmod +x gradlew && ./gradlew dependencies --no-daemon || true
+COPY ms-cadastro/gradlew /tmp/fallback-gradlew
+COPY ms-cadastro/gradle /tmp/fallback-gradle
+COPY ${MS_DIR}/ ./
 
-COPY ${MS_DIR}/src ./src
+RUN if [ -d "${MS_DIR}" ] && [ ! -f "build.gradle" ] && [ ! -f "build.gradle.kts" ]; then \
+      cp -a "${MS_DIR}/." ./ && rm -rf "${MS_DIR}"; \
+    fi && \
+    if [ ! -f "gradlew" ]; then \
+      cp /tmp/fallback-gradlew ./gradlew && cp -r /tmp/fallback-gradle ./gradle; \
+    fi && \
+    rm -rf /tmp/fallback-gradlew /tmp/fallback-gradle && \
+    chmod +x gradlew && \
+    ./gradlew dependencies --no-daemon || true
 
 CMD ["./gradlew", "test", "--no-daemon"]
