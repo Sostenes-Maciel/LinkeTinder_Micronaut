@@ -1,19 +1,32 @@
 FROM gradle:8.5-jdk21
+
 ARG MS_DIR
+
 WORKDIR /app
 
+# Mantem um wrapper de fallback para microsservicos
+# que nao versionam o proprio gradlew.
 COPY ms-cadastro/gradlew /tmp/fallback-gradlew
-COPY ms-cadastro/gradle /tmp/fallback-gradle
+
+COPY ms-cadastro/gradle/ /tmp/fallback-gradle/
+
+# Copia somente o microsservico selecionado
+# para o contexto de testes.
 COPY ${MS_DIR}/ ./
 
-RUN if [ -d "${MS_DIR}" ] && [ ! -f "build.gradle" ] && [ ! -f "build.gradle.kts" ]; then \
-      cp -a "${MS_DIR}/." ./ && rm -rf "${MS_DIR}"; \
-    fi && \
-    if [ ! -f "gradlew" ]; then \
-      cp /tmp/fallback-gradlew ./gradlew && cp -r /tmp/fallback-gradle ./gradle; \
-    fi && \
-    rm -rf /tmp/fallback-gradlew /tmp/fallback-gradle && \
-    chmod +x gradlew && \
-    ./gradlew dependencies --no-daemon || true
+RUN set -eux; \
+    if [ ! -f ./gradlew ] || \
+       [ ! -f ./gradle/wrapper/gradle-wrapper.jar ] || \
+       [ ! -f ./gradle/wrapper/gradle-wrapper.properties ]; then \
+        cp /tmp/fallback-gradlew ./gradlew; \
+        rm -rf ./gradle; \
+        cp -a /tmp/fallback-gradle ./gradle; \
+    fi; \
+    chmod +x ./gradlew; \
+    test -f build.gradle || test -f build.gradle.kts; \
+    test -f ./gradle/wrapper/gradle-wrapper.jar; \
+    test -f ./gradle/wrapper/gradle-wrapper.properties; \
+    ./gradlew --version --no-daemon; \
+    rm -rf /tmp/fallback-gradlew /tmp/fallback-gradle
 
 CMD ["./gradlew", "test", "--no-daemon"]
