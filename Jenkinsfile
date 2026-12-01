@@ -1,4 +1,3 @@
-// Pipeline de testes unitarios dos microsservicos LinkeTinder
 pipeline {
     agent any
 
@@ -19,36 +18,31 @@ pipeline {
 
     environment {
         SLACK_CHANNEL = '#testes_unitarios'
-        // Postgres - ajuste se usar outro host/porta no Jenkins
-        DB_HOST = "${DB_HOST:-localhost}"
-        DB_PORT = "${DB_PORT:-5432}"
-        DB_USER = "${DB_USER:-postgres}"
-        DB_PASSWORD = "${DB_PASSWORD:-postgres}"
-        DB_NAME = "${DB_NAME:-LinkeTinder_BD}"
-        DB_URL = "jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}"
+        DB_HOST = 'postgres'
+        DB_PORT = '5432'
+        DB_USER = 'postgres'
+        DB_PASSWORD = 'postgres'
+        DB_NAME = 'LinkeTinder_BD'
+        DB_URL = 'jdbc:postgresql://postgres:5432/LinkeTinder_BD'
     }
 
     stages {
         stage('Preparar Banco de Dados') {
             steps {
                 script {
-                    // Remove container postgres anterior se existir
                     sh "docker rm -f linketinder-postgres-test 2>/dev/null || true"
 
-                    // Sobe container postgres dedicado para os testes
                     sh """
                         docker run -d \
                           --name linketinder-postgres-test \
-                          -p ${DB_PORT}:5432 \
                           -e POSTGRES_USER=${DB_USER} \
                           -e POSTGRES_PASSWORD=${DB_PASSWORD} \
                           -e POSTGRES_DB=${DB_NAME} \
                           postgres:15-alpine
                     """
 
-                    // Aguarda o Postgres ficar pronto
                     sh """
-                        echo "Aguardando PostgreSQL em ${DB_HOST}:${DB_PORT}..."
+                        echo "Aguardando PostgreSQL..."
                         until docker exec linketinder-postgres-test pg_isready -U ${DB_USER} -d ${DB_NAME} 2>/dev/null; do
                             echo "PostgreSQL ainda nao esta pronto. Aguardando 2s..."
                             sleep 2
@@ -56,26 +50,12 @@ pipeline {
                         echo "PostgreSQL esta pronto."
                     """
 
-                    // Aplica o schema inicial
                     sh """
                         docker cp BancoDeDados/LinkeTinder_BD.sql linketinder-postgres-test:/tmp/LinkeTinder_BD.sql
                         docker exec linketinder-postgres-test \
                           psql -U ${DB_USER} -d ${DB_NAME} -f /tmp/LinkeTinder_BD.sql
                         echo "Schema aplicado com sucesso."
                     """
-                }
-            }
-            post {
-                always {
-                    script {
-                        // Tenta remover o container postgres ao final (opcional)
-                        try {
-                            sh "docker stop linketinder-postgres-test 2>/dev/null || true"
-                            sh "docker rm linketinder-postgres-test 2>/dev/null || true"
-                        } catch (Exception e) {
-                            echo "Nao foi possível remover container postgres: ${e.message}"
-                        }
-                    }
                 }
             }
         }
@@ -110,6 +90,7 @@ pipeline {
                 script {
                     sh '''
                         set -eu
+
                         echo "Verificando socket Docker..."
                         test -S /var/run/docker.sock
                         echo "Socket encontrado."
@@ -150,6 +131,10 @@ pipeline {
                             def imageName = "linketinder-${ms}-test"
                             def containerName = "jenkins-test-${ms}-${env.BUILD_NUMBER}"
 
+                            def diretorioBuild = ms == 'ms-emails'
+                                ? 'ms-emails/ms-emails'
+                                : ms
+
                             def dataHora = new Date().format(
                                 'dd/MM/yyyy HH:mm:ss',
                                 TimeZone.getTimeZone('America/Sao_Paulo')
@@ -165,23 +150,24 @@ pipeline {
                             String statusTexto = 'SUCESSO'
                             String detalheFalha = ''
 
-                            sh "mkdir -p '${ms}/build'"
+                            sh """
+                                rm -rf '${ms}/build' '${diretorioBuild}/build'
+                                mkdir -p '${ms}/build'
+                            """
 
-                            // Construcao da imagem de testes
+                            echo "Diretorio utilizado na construcao: ${diretorioBuild}"
+
                             buildExitCode = sh(
                                 returnStatus: true,
                                 script: """
                                     docker build \
-                                    -f Dockerfile.test \
-                                    --build-arg MS_DIR=${ms} \
-                                    -t ${imageName} .
+                                      -f Dockerfile.test \
+                                      --build-arg MS_DIR=${diretorioBuild} \
+                                      -t ${imageName} .
                                 """
                             )
 
-                            // Execucao dos testes
                             if (buildExitCode == 0) {
-                                // Script shell com placeholders substituidos depois
-                                // para nao haver interferencia do Groovy com $ de shell
                                 def testScript = '''
                                     docker run --rm \
                                       --name 'CONTAINER_NAME' \
@@ -198,15 +184,19 @@ pipeline {
                                       'IMAGE_NAME' \
                                       sh -c 'set +e; \
                                         ./gradlew test --rerun-tasks --no-daemon; \
-                                        TEST_STATUS=\\\\$?; \
-                                        mkdir -p "\\\\$CI_WORKSPACE/\\\\$CI_SERVICE/build"; \
+                                        TEST_STATUS=$?; \
+                                        COPY_STATUS=0; \
+                                        mkdir -p "$CI_WORKSPACE/$CI_SERVICE/build"; \
                                         if [ -d /app/build ]; then \
-                                          cp -a /app/build/. "\\\\$CI_WORKSPACE/\\\\$CI_SERVICE/build/" || COPY_STATUS=\\\\$?; \
+                                          cp -a /app/build/. "$CI_WORKSPACE/$CI_SERVICE/build/" || COPY_STATUS=$?; \
                                         else \
-                                          echo "ERRO: /app/build nao foi criado pelo Gradle"; COPY_STATUS=97; \
+                                          echo "ERRO: /app/build nao foi criado pelo Gradle"; \
+                                          COPY_STATUS=97; \
                                         fi; \
-                                        if [ "\\\\$TEST_STATUS" -eq 0 ] && [ "\\\\${COPY_STATUS:-0}" -ne 0 ]; then TEST_STATUS=97; fi; \
-                                        exit "\\\\$TEST_STATUS"'
+                                        if [ "$TEST_STATUS" -eq 0 ] && [ "$COPY_STATUS" -ne 0 ]; then \
+                                          TEST_STATUS=97; \
+                                        fi; \
+                                        exit "$TEST_STATUS"'
                                 '''
 
                                 testScript = testScript
@@ -224,47 +214,63 @@ pipeline {
                                     returnStatus: true,
                                     script: testScript
                                 )
-
                             } else {
                                 detalheFalha = "docker build terminou com codigo ${buildExitCode}"
                             }
 
-                            // Leitura dos relatorios JUnit
-                            def rawMetrics = sh(
+                            def caminhosXml = sh(
                                 returnStdout: true,
                                 script: """
-                                    python3 -c '
-import glob
-import xml.etree.ElementTree as ET
-
-paths = glob.glob("${ms}/build/test-results/test/TEST-*.xml")
-
-total = failures = errors = 0
-duration = 0.0
-
-for path in paths:
-    root = ET.parse(path).getroot()
-
-    total += int(root.attrib.get("tests", 0))
-    failures += int(root.attrib.get("failures", 0))
-    errors += int(root.attrib.get("errors", 0))
-    duration += float(root.attrib.get("time", 0.0))
-
-print(f"{total}|{failures + errors}|{duration:.2f}|{len(paths)}")
-'
+                                    find '${ms}/build/test-results/test' \
+                                      -maxdepth 1 \
+                                      -type f \
+                                      -name 'TEST-*.xml' \
+                                      -print 2>/dev/null | sort || true
                                 """
                             ).trim()
 
-                            def metrics = rawMetrics.tokenize('|')
+                            def arquivosXml = caminhosXml
+                                ? caminhosXml.readLines()
+                                : []
 
-                            if (metrics.size() == 4) {
-                                totalTestes = metrics[0].toInteger()
-                                totalFalhas = metrics[1].toInteger()
-                                tempoExecucao = metrics[2]
-                                quantidadeRelatorios = metrics[3].toInteger()
+                            arquivosXml.each { caminho ->
+                                def conteudo = readFile(file: caminho)
+
+                                def matcherRaiz = java.util.regex.Pattern
+                                    .compile('<testsuite\\\\b([^>]*)>')
+                                    .matcher(conteudo)
+
+                                if (matcherRaiz.find()) {
+                                    def atributos = matcherRaiz.group(1)
+
+                                    def obterAtributo = { String nome ->
+                                        def padrao = java.util.regex.Pattern.compile(
+                                            "\\\\b" +
+                                            java.util.regex.Pattern.quote(nome) +
+                                            "=\\"([^\\"]*)\\""
+                                        )
+
+                                        def matcher = padrao.matcher(atributos)
+
+                                        matcher.find()
+                                            ? matcher.group(1)
+                                            : '0'
+                                    }
+
+                                    totalTestes += obterAtributo('tests').toInteger()
+
+                                    totalFalhas += obterAtributo('failures').toInteger()
+                                    totalFalhas += obterAtributo('errors').toInteger()
+
+                                    tempoExecucao = (
+                                        tempoExecucao.toDouble() +
+                                        obterAtributo('time').toDouble()
+                                    ).toString()
+                                }
                             }
 
-                            // Determina o resultado individual do microsservico
+                            quantidadeRelatorios = arquivosXml.size()
+
                             if (buildExitCode != 0 ||
                                 testExitCode != 0 ||
                                 totalFalhas > 0 ||
@@ -283,7 +289,6 @@ print(f"{total}|{failures + errors}|{duration:.2f}|{len(paths)}")
                                 }
                             }
 
-                            // Publica os resultados no Jenkins
                             junit(
                                 allowEmptyResults: true,
                                 testResults: "${ms}/build/test-results/test/TEST-*.xml"
@@ -294,22 +299,21 @@ print(f"{total}|{failures + errors}|{duration:.2f}|{len(paths)}")
                                 : 'N/D'
 
                             def relatorio = """
-Relatorio de Testes Unitarios - LinkeTinder
--------------------------------------------
-Status: ${statusTexto}
-Microsservico: ${ms}
-Data e Hora: ${dataHora}
-Tempo de Execucao: ${tempoExecucao}s
-Numero de Testes: ${totalTestes}
-Numero de Falhas: ${falhasTexto}
-Relatorios JUnit XML: ${quantidadeRelatorios}
-Detalhe: ${detalheFalha ?: 'Execucao concluida sem falhas.'}
-Build Jenkins: #${env.BUILD_NUMBER}
+                                Relatorio de Testes Unitarios - LinkeTinder
+                                -------------------------------------------
+                                Status: ${statusTexto}
+                                Microsservico: ${ms}
+                                Data e Hora: ${dataHora}
+                                Tempo de Execucao: ${tempoExecucao}s
+                                Numero de Testes: ${totalTestes}
+                                Numero de Falhas: ${falhasTexto}
+                                Relatorios JUnit XML: ${quantidadeRelatorios}
+                                Detalhe: ${detalheFalha ?: 'Execucao concluida sem falhas.'}
+                                Build Jenkins: #${env.BUILD_NUMBER}
                             """.stripIndent().trim()
 
                             echo relatorio
 
-                            // Notificacao Slack
                             try {
                                 slackSend(
                                     channel: env.SLACK_CHANNEL,
@@ -330,6 +334,19 @@ Build Jenkins: #${env.BUILD_NUMBER}
                             }
                         }
                     }
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            script {
+                try {
+                    sh "docker stop linketinder-postgres-test 2>/dev/null || true"
+                    sh "docker rm linketinder-postgres-test 2>/dev/null || true"
+                } catch (Exception e) {
+                    echo "Nao foi possivel remover container postgres: ${e.message}"
                 }
             }
         }
