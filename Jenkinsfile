@@ -19,10 +19,68 @@ pipeline {
 
     environment {
         SLACK_CHANNEL = '#testes_unitarios'
+        // Postgres - ajuste se usar outro host/porta no Jenkins
+        DB_HOST = "${DB_HOST:-localhost}"
+        DB_PORT = "${DB_PORT:-5432}"
+        DB_USER = "${DB_USER:-postgres}"
+        DB_PASSWORD = "${DB_PASSWORD:-postgres}"
+        DB_NAME = "${DB_NAME:-LinkeTinder_BD}"
+        DB_URL = "jdbc:postgresql://${DB_HOST}:${DB_PORT}/${DB_NAME}"
     }
 
     stages {
-        stage('Preparar Ambiente') {
+        stage('Preparar Banco de Dados') {
+            steps {
+                script {
+                    // Remove container postgres anterior se existir
+                    sh "docker rm -f linketinder-postgres-test 2>/dev/null || true"
+
+                    // Sobe container postgres dedicado para os testes
+                    sh """
+                        docker run -d \
+                          --name linketinder-postgres-test \
+                          -p ${DB_PORT}:5432 \
+                          -e POSTGRES_USER=${DB_USER} \
+                          -e POSTGRES_PASSWORD=${DB_PASSWORD} \
+                          -e POSTGRES_DB=${DB_NAME} \
+                          postgres:15-alpine
+                    """
+
+                    // Aguarda o Postgres ficar pronto
+                    sh """
+                        echo "Aguardando PostgreSQL em ${DB_HOST}:${DB_PORT}..."
+                        until docker exec linketinder-postgres-test pg_isready -U ${DB_USER} -d ${DB_NAME} 2>/dev/null; do
+                            echo "PostgreSQL ainda nao esta pronto. Aguardando 2s..."
+                            sleep 2
+                        done
+                        echo "PostgreSQL esta pronto."
+                    """
+
+                    // Aplica o schema inicial
+                    sh """
+                        docker cp BancoDeDados/LinkeTinder_BD.sql linketinder-postgres-test:/tmp/LinkeTinder_BD.sql
+                        docker exec linketinder-postgres-test \
+                          psql -U ${DB_USER} -d ${DB_NAME} -f /tmp/LinkeTinder_BD.sql
+                        echo "Schema aplicado com sucesso."
+                    """
+                }
+            }
+            post {
+                always {
+                    script {
+                        // Tenta remover o container postgres ao final (opcional)
+                        try {
+                            sh "docker stop linketinder-postgres-test 2>/dev/null || true"
+                            sh "docker rm linketinder-postgres-test 2>/dev/null || true"
+                        } catch (Exception e) {
+                            echo "Nao foi possível remover container postgres: ${e.message}"
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Selecionar Microsservico') {
             steps {
                 script {
                     def allServices = [
@@ -43,6 +101,27 @@ pipeline {
 
                     env.TARGET_SERVICES = selectedServices.join(',')
                     echo "Microsservicos selecionados para teste: ${env.TARGET_SERVICES}"
+                }
+            }
+        }
+
+        stage('Validar Ambiente Docker') {
+            steps {
+                script {
+                    sh '''
+                        set -eu
+                        echo "Verificando socket Docker..."
+                        test -S /var/run/docker.sock
+                        echo "Socket encontrado."
+
+                        echo "Verificando Docker Engine..."
+                        docker version
+                        docker info
+
+                        echo "Verificando container Jenkins..."
+                        docker inspect linketinder-jenkins >/dev/null 2>&1
+                        echo "Ambiente Docker validado."
+                    '''
                 }
             }
         }
@@ -101,30 +180,49 @@ pipeline {
 
                             // Execucao dos testes
                             if (buildExitCode == 0) {
+                                // Script shell com placeholders substituidos depois
+                                // para nao haver interferencia do Groovy com $ de shell
+                                def testScript = '''
+                                    docker run --rm \
+                                      --name 'CONTAINER_NAME' \
+                                      -v /var/run/docker.sock:/var/run/docker.sock \
+                                      --volumes-from linketinder-jenkins \
+                                      --link linketinder-postgres-test:postgres \
+                                      DOCKER_ENV_OPTIONS \
+                                      -e "CI_WORKSPACE=CI_WORKSPACE_VAL" \
+                                      -e "CI_SERVICE=CI_SERVICE_VAL" \
+                                      -e "DB_URL=DB_URL_VAL" \
+                                      -e "DB_USER=DB_USER_VAL" \
+                                      -e "DB_PASSWORD=DB_PASSWORD_VAL" \
+                                      -e "DB_NAME=DB_NAME_VAL" \
+                                      'IMAGE_NAME' \
+                                      sh -c 'set +e; \
+                                        ./gradlew test --rerun-tasks --no-daemon; \
+                                        TEST_STATUS=\\\\$?; \
+                                        mkdir -p "\\\\$CI_WORKSPACE/\\\\$CI_SERVICE/build"; \
+                                        if [ -d /app/build ]; then \
+                                          cp -a /app/build/. "\\\\$CI_WORKSPACE/\\\\$CI_SERVICE/build/" || COPY_STATUS=\\\\$?; \
+                                        else \
+                                          echo "ERRO: /app/build nao foi criado pelo Gradle"; COPY_STATUS=97; \
+                                        fi; \
+                                        if [ "\\\\$TEST_STATUS" -eq 0 ] && [ "\\\\${COPY_STATUS:-0}" -ne 0 ]; then TEST_STATUS=97; fi; \
+                                        exit "\\\\$TEST_STATUS"'
+                                '''
+
+                                testScript = testScript
+                                    .replace('CONTAINER_NAME', containerName)
+                                    .replace('DOCKER_ENV_OPTIONS', dockerEnvOptions)
+                                    .replace('CI_WORKSPACE_VAL', env.WORKSPACE)
+                                    .replace('CI_SERVICE_VAL', ms)
+                                    .replace('DB_URL_VAL', env.DB_URL)
+                                    .replace('DB_USER_VAL', env.DB_USER)
+                                    .replace('DB_PASSWORD_VAL', env.DB_PASSWORD)
+                                    .replace('DB_NAME_VAL', env.DB_NAME)
+                                    .replace('IMAGE_NAME', imageName)
 
                                 testExitCode = sh(
                                     returnStatus: true,
-                                    script: """
-                                        docker run --rm \
-                                          --name '${containerName}' \
-                                          -v /var/run/docker.sock:/var/run/docker.sock \
-                                          --volumes-from linketinder-jenkins \
-                                          ${dockerEnvOptions} \
-                                          -e "CI_WORKSPACE=${env.WORKSPACE}" \
-                                          -e "CI_SERVICE=${ms}" \
-                                          '${imageName}' \
-                                          sh -c 'set +e; \
-                                            ./gradlew test --rerun-tasks --no-daemon; \
-                                            TEST_STATUS=\\$?; \
-                                            mkdir -p "\\$CI_WORKSPACE/\\$CI_SERVICE/build"; \
-                                            if [ -d /app/build ]; then \
-                                              cp -a /app/build/. "\\$CI_WORKSPACE/\\$CI_SERVICE/build/" || COPY_STATUS=\\$?; \
-                                            else \
-                                              echo "ERRO: /app/build nao foi criado pelo Gradle"; COPY_STATUS=97; \
-                                            fi; \
-                                            if [ "\\$TEST_STATUS" -eq 0 ] && [ "\\${COPY_STATUS:-0}" -ne 0 ]; then TEST_STATUS=97; fi; \
-                                            exit "\\$TEST_STATUS"'
-                                    """
+                                    script: testScript
                                 )
 
                             } else {
@@ -221,7 +319,6 @@ Build Jenkins: #${env.BUILD_NUMBER}
                             } catch (Exception e) {
                                 echo "Aviso: Slack indisponivel (${e.message}). Relatorio mantido no log."
                             }
-
 
                             if (statusTexto == 'FALHA') {
                                 catchError(

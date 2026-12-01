@@ -9,7 +9,7 @@ micronaut:
 
 datasources:
   default:
-    url: jdbc:postgresql://localhost:5432/LinkeTinder_BD
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/LinkeTinder_BD}
     username: ${DB_USER:postgres}
     password: ${DB_PASSWORD:postgres}
     driverClassName: org.postgresql.Driver
