@@ -705,6 +705,46 @@ O banco de dados já inicia populado com registros prontos para acesso imediato 
   ```
 ---
 
+# Atualização - Automação de Testes com Jenkins
+
+
+## Visão Geral
+Este repositório contém a arquitetura de microsserviços do projeto LinkeTinder em Micronaut e a pipeline de Integração Contínua (CI) configurada com Jenkins para padronizar e automatizar a execução dos testes unitários e de integração, com geração automática de relatórios JUnit e notificações no Slack.
+
+## Microsserviços Cobertos
+- `ms-cadastro`
+- `ms-vagas`
+- `ms-competencias`
+- `ms-emails`
+- `ms-curtidas-matches`
+
+## Tecnologias e Padrões Utilizados
+- **CI/CD:** Jenkins (Declarative Pipeline via `Jenkinsfile`)
+- **Containerização:** Docker e `Dockerfile.test` (execução isolada por microsserviço)
+- **Backend e Testes:** Groovy, Micronaut, Gradle, Spock Framework e JUnit
+- **Banco de Dados:** PostgreSQL 15 (`postgres:15-alpine`) provisionado dinamicamente com `LinkeTinder_BD.sql` e `Migracao_Recrutador.sql`
+- **Relatórios e Notificações:** JUnit XML Reports no Jenkins e integração com Slack (`#testes_unitarios`)
+- **Padrões:** Arquitetura de Microsserviços, Pipeline as Code, Infraestrutura Efêmera para Testes (provisionamento e limpeza automática via bloco `post`)
+
+## Fluxo da Pipeline
+1. **Preparar Banco de Dados:** Sobe um container PostgreSQL limpo, aguarda a disponibilidade do serviço e aplica o schema base (`LinkeTinder_BD.sql`) e a migração (`Migracao_Recrutador.sql`).
+2. **Selecionar Microsserviço:** Permite rodar um microsserviço específico ou toda a suíte (`TODOS`) via parâmetro de build.
+3. **Validar Ambiente Docker:** Verifica o socket e a integridade do Docker Engine.
+4. **Executar Testes nos Containers:** Constrói a imagem de teste de cada microsserviço, executa `./gradlew test --rerun-tasks --no-daemon`, coleta os relatórios JUnit XML, publica o resultado no Jenkins e envia o resumo para o Slack.
+5. **Post (Limpeza):** Remove automaticamente o container temporário do PostgreSQL ao final da execução.
+
+## Como Executar
+
+### Pré-requisitos
+- Docker instalado e em execução
+- Instância do Jenkins com acesso ao socket Docker e plugins Pipeline, Git, JUnit e Slack Notification configurados
+
+### Passos no Jenkins
+1. Crie um job do tipo **Pipeline** apontando para este repositório (Pipeline script from SCM) usando o arquivo `Jenkinsfile`.
+2. Acesse **Build with Parameters**.
+3. Selecione `TODOS` (ou o microsserviço desejado) no parâmetro `MICROSSERVICO`.
+4. Clique em **Build** e acompanhe o progresso no Stage View e nos relatórios em **Test Result**.
+
 👤 Autor
 
 Sóstenes Marques Maciel
