@@ -32,9 +32,15 @@ CREATE TABLE vaga (
                       pais VARCHAR(100),
                       estado VARCHAR(100),
                       descricao TEXT,
+                      area_atuacao VARCHAR(50),
                       cnpj_empresa VARCHAR(18) NOT NULL,
                       UNIQUE (id_vaga, cnpj_empresa),
-                      FOREIGN KEY (cnpj_empresa) REFERENCES empresa(cnpj) ON DELETE CASCADE
+                      FOREIGN KEY (cnpj_empresa) REFERENCES empresa(cnpj) ON DELETE CASCADE,
+                      CONSTRAINT vaga_area_atuacao_valida
+                          CHECK (
+                              area_atuacao IS NULL
+                                  OR area_atuacao IN ('TI', 'RH', 'Marketing', 'Vendas', 'Segurança')
+                              )
 );
 
 CREATE TABLE candidato_competencia (
