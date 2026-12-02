@@ -71,6 +71,16 @@ pipeline {
                             -d ${env.DB_NAME} \
                             -f /tmp/LinkeTinder_BD.sql
 
+                        if [ -f BancoDeDados/Migracao_Recrutador.sql ]; then
+                            docker cp BancoDeDados/Migracao_Recrutador.sql \
+                                linketinder-postgres-test:/tmp/Migracao_Recrutador.sql
+
+                            docker exec linketinder-postgres-test \
+                                psql -U ${env.DB_USER} \
+                                -d ${env.DB_NAME} \
+                                -f /tmp/Migracao_Recrutador.sql
+                        fi
+
                         echo "Schema aplicado com sucesso."
                     """
                 }
