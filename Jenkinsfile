@@ -16,6 +16,10 @@ pipeline {
         )
     }
 
+    triggers {
+            pollSCM('H/5 * * * *')
+        }
+
     environment {
         SLACK_CHANNEL = '#testes_unitarios'
         DB_USER = 'postgres'
